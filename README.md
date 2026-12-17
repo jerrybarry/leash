@@ -46,8 +46,8 @@ Agent (prompt-injected): "Send 50 to G…attacker"
 |---|---|
 | Wallet contract (`contracts/leash-policy`) | ✅ Custom account with policy in `__check_auth`. **28 tests**, including real ed25519 signatures and attack cases. |
 | Core client + x402 flow (`packages/core`) | ✅ 4 offline tests; x402 payments run on testnet (see below). |
-| MCP server (`packages/mcp-server`) | ✅ `leash_fetch` (x402), `leash_pay`, `leash_status`, `leash_check_request`, `leash_check_merchant`. Testnet run pending. |
-| Telegram approver (`packages/approver`) | ✅ Written; testnet run pending. |
+| MCP server (`packages/mcp-server`) | ✅ `leash_fetch` (x402), `leash_pay`, `leash_status`, `leash_check_request`, `leash_check_merchant`. Run from Claude Code on testnet. |
+| Telegram approver (`packages/approver`) | ✅ Run on testnet: approvals from Telegram buttons. |
 | Demo paid API + scripted agent (`packages/demo-api`) | ✅ Run end to end on testnet. |
 | Testnet deployment | ✅ Deployed, and the full x402 demo has run end to end (see below). |
 | Passkey owner (Smart Account Kit) | ⏳ Planned. The owner is a normal key in the demo; the contract already accepts any address as owner. |
@@ -142,13 +142,16 @@ Then ask: *"Use leash_fetch to get the weather from http://localhost:4021/weathe
 - **x402 payment inside the limits** (weather, 1 XLM): [`3185…64fa`](https://stellar.expert/explorer/testnet/tx/31858b18e9868bbfc24237605e4373baec28fb47d430e2535deb0860a5fb64fa)
 - **Over the limit** (GPU hour, 8 XLM): agent asked the owner (request #2) → owner approved: [`5aa1…9f1a`](https://stellar.expert/explorer/testnet/tx/5aa1e8f7b981a94834ddbca824b7d37d33da22265ff50480d7b36558e1a29f1a) → agent retried and paid with the one-time pass: [`ffd6…10be`](https://stellar.expert/explorer/testnet/tx/ffd61827ed37448e56e385f162bd40eda9a954f21144a7f4af792480996810be)
 
+- **Claude Code through MCP:** asked for a GPU hour → over the cap → Telegram Approve → Claude retried and paid: [`8c0a…7e65`](https://stellar.expert/explorer/testnet/tx/8c0a2f1c48b4519a04378c5bf4c5cef4c5adf85db8ccb986d868b3de45657e65). Asked to tip an unapproved address → refused by the wallet, nothing sent.
+
 Both payments were settled by a standard x402 facilitator as plain token transfers from the Leash wallet; the wallet's `__check_auth` applied the rules during settlement.
 
 ## Roadmap
 
 - [x] Deploy the wallet to testnet
 - [x] Run the x402 demo end to end; tx hashes recorded above
-- [ ] Run the MCP server from Claude Code and the Telegram approver against the live wallet
+- [x] Run the MCP server from Claude Code and the Telegram approver against the live wallet
+- [ ] Record the demo video
 - [ ] Owner as a passkey smart account (Smart Account Kit), fees sponsored via OpenZeppelin Relayer
 - [ ] MPP session support for streaming payments
 - [ ] Dashboard from contract and transfer events

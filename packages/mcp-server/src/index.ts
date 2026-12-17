@@ -37,13 +37,17 @@ server.registerTool(
   },
   async () =>
     run(async () => {
-      const [cfg, budget, balance] = await Promise.all([
+      const [cfg, budget, balance, symbol] = await Promise.all([
         leash.config(),
         leash.budgetStatus(),
         leash.balance(),
+        leash.tokenSymbol(),
       ]);
       return {
         wallet: contractId,
+        token: symbol,
+        token_contract: cfg.token,
+        note: `All amounts are in ${symbol}.`,
         balance: fromUnits(balance),
         frozen: cfg.frozen,
         per_payment_cap: fromUnits(cfg.per_payment_cap),

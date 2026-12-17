@@ -23,21 +23,25 @@ const leash = new LeashClient({
 const owner = Keypair.fromSecret(need("LEASH_OWNER_SECRET"));
 const botToken = need("TELEGRAM_BOT_TOKEN");
 const chatId = need("TELEGRAM_CHAT_ID");
-const tg = (method: string, body: unknown) =>
-  fetch(`https://api.telegram.org/bot${botToken}/${method}`, {
+async function tg(method: string, body: unknown) {
+  const res = (await fetch(`https://api.telegram.org/bot${botToken}/${method}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
-  }).then((r) => r.json() as Promise<{ ok: boolean; result?: any; description?: string }>);
+  }).then((r) => r.json())) as { ok: boolean; result?: any; description?: string };
+  if (!res.ok) console.error(`telegram ${method} failed: ${res.description}`);
+  return res;
+}
 
 // ---------- watch the chain ----------
 
 async function watchEvents() {
-  // Start a little behind the tip so a restart doesn't miss a request.
-  let cursor = (await leash.server.getLatestLedger()).sequence - 50;
+  // Look back about an hour so a restart still finds open requests.
+  let cursor = (await leash.server.getLatestLedger()).sequence - 720; // about an hour
   for (;;) {
     try {
       const { latestLedger, events } = await leash.events(cursor, "approval_needed");
+      if (events.length) console.log(`found ${events.length} approval request(s)`);
       for (const ev of events) {
         const id = BigInt(ev.topics[2] as bigint);
         const { merchant, amount, memo, kind } = ev.value as {
@@ -49,7 +53,11 @@ async function watchEvents() {
         const isPass = Array.isArray(kind) ? kind[0] === "Pass" : kind === "Pass";
         // The event may be older than the current state; only ask about live requests.
         const req = await leash.request(id);
-        if (req.status !== "Pending") continue;
+        if (req.status !== "Pending") {
+          console.log(`request #${id} already ${req.status.toLowerCase()}, skipping`);
+          continue;
+        }
+        console.log(`asking owner about request #${id}`);
         await tg("sendMessage", {
           chat_id: chatId,
           parse_mode: "HTML",
@@ -72,7 +80,9 @@ async function watchEvents() {
       }
       cursor = latestLedger + 1;
     } catch (err) {
-      console.error("event poll failed:", (err as Error).message);
+      const msg = (err as Error).message;
+      // Asking for ledgers that don't exist yet is normal between polls.
+      if (!/start.*(after|greater)|ledger range/i.test(msg)) console.error("event poll failed:", msg);
     }
     await sleep(5_000);
   }
@@ -125,6 +135,15 @@ async function watchTelegram() {
 }
 
 console.log(`Leash approver watching ${leash.contractId}`);
+const hello = await tg("sendMessage", {
+  chat_id: chatId,
+  text: `🐕 Leash approver is on. I'll ask you here when your agent wants to spend over its limit.`,
+});
+if (!hello.ok) {
+  console.error("Can't message you on Telegram. Check TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID, and that you've pressed Start in the bot.");
+  process.exit(1);
+}
+console.log("Sent a hello message on Telegram.");
 await Promise.all([watchEvents(), watchTelegram()]);
 
 // ---------- helpers ----------

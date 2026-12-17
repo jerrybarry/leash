@@ -195,6 +195,16 @@ export class LeashClient {
   balance(): Promise<bigint> {
     return this.read("balance");
   }
+  /** The wallet token's symbol, e.g. "native" (XLM) or "USDC". */
+  async tokenSymbol(): Promise<string> {
+    const { token } = await this.config();
+    const source = new Account(Keypair.random().publicKey(), "0");
+    const tx = this.buildTx(source, new Contract(token).call("symbol"));
+    const sim = await this.server.simulateTransaction(tx);
+    if (rpc.Api.isSimulationError(sim) || !sim.result) return "token";
+    const sym = String(scValToNative(sim.result.retval));
+    return sym === "native" ? "XLM" : sym;
+  }
   isMerchant(merchant: string): Promise<boolean> {
     return this.read("is_merchant", addr(merchant));
   }
