@@ -1,0 +1,17 @@
+[package]
+name = "leash-policy"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Leash: an on-chain spending policy for AI agents on Stellar"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+soroban-sdk = "30.0.0"
+
+[dev-dependencies]
+soroban-sdk = { version = "30.0.0", features = ["testutils"] }
