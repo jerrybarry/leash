@@ -5,3 +5,4 @@ dist/
 .env
 .stellar/
 test_snapshots/
+package-lock.json
