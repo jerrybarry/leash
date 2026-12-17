@@ -16,12 +16,13 @@
     "test:contract": "cargo test",
     "build:contract": "stellar contract build",
     "deploy:testnet": "bash scripts/deploy-testnet.sh",
-    "mcp": "npm run start -w @leash/mcp-server",
-    "approver": "npm run start -w @leash/approver",
-    "demo:api": "npm run start -w @leash/demo-api",
-    "demo:agent": "npm run agent -w @leash/demo-api",
+    "mcp": "npm run build --silent && npm run start -w @leash/mcp-server",
+    "approver": "npm run build --silent && npm run start -w @leash/approver",
+    "demo:api": "npm run build --silent && npm run start -w @leash/demo-api",
+    "demo:agent": "npm run build --silent && npm run agent -w @leash/demo-api",
     "test": "cargo test && npm test -w @leash/core",
-    "test:ts": "npm test -w @leash/core"
+    "test:ts": "npm test -w @leash/core",
+    "build": "tsc -b packages/core packages/mcp-server packages/approver packages/demo-api"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

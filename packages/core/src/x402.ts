@@ -64,7 +64,15 @@ export class LeashX402 {
       signer as unknown as ConstructorParameters<typeof ExactStellarScheme>[0],
       opts.rpcUrl ? { url: opts.rpcUrl } : undefined,
     );
-    this.http = new x402HTTPClient(new x402Client().register("stellar:*", scheme));
+    // The x402 client's own spend controls only allow well-known tokens and cap them
+    // at $1. Leash enforces the owner's rules on-chain (and fetch() only picks options
+    // in the wallet's token), so the client-side controls are turned off here.
+    this.http = new x402HTTPClient(
+      x402Client.fromConfig({
+        schemes: [{ network: "stellar:*", client: scheme }],
+        spendControls: false,
+      }),
+    );
   }
 
   async fetch(url: string, init: RequestInit = {}, memo?: string): Promise<FetchOutcome> {

@@ -10,7 +10,7 @@
  * Env:
  *   LEASH_CONTRACT_ID   the Leash wallet contract (C...)
  *   LEASH_AGENT_SECRET  the agent's secret key (S...); testnet only
- *   STELLAR_RPC_URL     optional, defaults to public testnet RPC
+ *   LEASH_RPC_URL     optional, defaults to public testnet RPC
  */
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -20,7 +20,7 @@ import { fromUnits, LeashClient, LeashError, LeashX402, TESTNET, toUnits } from 
 
 const contractId = need("LEASH_CONTRACT_ID");
 const agent = Keypair.fromSecret(need("LEASH_AGENT_SECRET"));
-const rpcUrl = process.env.STELLAR_RPC_URL;
+const rpcUrl = process.env.LEASH_RPC_URL;
 const leash = new LeashClient({ contractId, rpcUrl });
 const x402 = new LeashX402(leash, agent, { rpcUrl });
 

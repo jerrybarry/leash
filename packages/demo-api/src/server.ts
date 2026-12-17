@@ -25,7 +25,7 @@ const NETWORK = "stellar:testnet" as const;
 const merchant = need("DEMO_MERCHANT");
 const token = need("LEASH_TOKEN");
 const port = Number(process.env.PORT ?? 4021);
-const rpcConfig = process.env.STELLAR_RPC_URL ? { url: process.env.STELLAR_RPC_URL } : undefined;
+const rpcConfig = process.env.LEASH_RPC_URL ? { url: process.env.LEASH_RPC_URL } : undefined;
 
 function facilitatorClient(): FacilitatorClient {
   if (process.env.FACILITATOR_URL) {

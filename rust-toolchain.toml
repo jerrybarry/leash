@@ -1,0 +1,5 @@
+[toolchain]
+# Stellar CLI refuses Rust 1.81–1.83 and 1.91.0 for contract builds.
+channel = "stable"
+targets = ["wasm32v1-none"]
+components = ["clippy", "rustfmt"]

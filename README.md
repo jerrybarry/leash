@@ -45,11 +45,11 @@ Agent (prompt-injected): "Send 50 to G…attacker"
 | Part | State |
 |---|---|
 | Wallet contract (`contracts/leash-policy`) | ✅ Custom account with policy in `__check_auth`. **28 tests**, including real ed25519 signatures and attack cases. |
-| Core client + x402 flow (`packages/core`) | ✅ Typechecks; 4 offline tests (signature format verified against the real auth payload). Not yet run against testnet. |
+| Core client + x402 flow (`packages/core`) | ✅ 4 offline tests; x402 payments run on testnet (see below). |
 | MCP server (`packages/mcp-server`) | ✅ `leash_fetch` (x402), `leash_pay`, `leash_status`, `leash_check_request`, `leash_check_merchant`. Testnet run pending. |
 | Telegram approver (`packages/approver`) | ✅ Written; testnet run pending. |
-| Demo paid API + scripted agent (`packages/demo-api`) | ✅ Written; testnet run pending. |
-| Testnet deployment | ⏳ `npm run deploy:testnet` is ready; contract ID and tx hashes go below once run. |
+| Demo paid API + scripted agent (`packages/demo-api`) | ✅ Run end to end on testnet. |
+| Testnet deployment | ✅ Deployed, and the full x402 demo has run end to end (see below). |
 | Passkey owner (Smart Account Kit) | ⏳ Planned. The owner is a normal key in the demo; the contract already accepts any address as owner. |
 | MPP streaming payments | ⏳ Planned. |
 | Dashboard | ⏳ Planned. |
@@ -135,16 +135,20 @@ Then ask: *"Use leash_fetch to get the weather from http://localhost:4021/weathe
 
 ## Testnet deployment
 
-_To be filled after deployment:_
+- **Leash wallet:** [`CCS4QRE2LI6JPNEPFKYJQ5JSQS6EEXLZGNCZL2S4R6RKTWQ3FJFCOY62`](https://stellar.expert/explorer/testnet/contract/CCS4QRE2LI6JPNEPFKYJQ5JSQS6EEXLZGNCZL2S4R6RKTWQ3FJFCOY62)
+- Wasm hash: `a082ac8471dd60296d21e2bb60117051dc6eb74cbced576119f9d3a0587b0d56`
+- Upload: [`8981…674a`](https://stellar.expert/explorer/testnet/tx/898109555d29ca9c80f885d1ed2b426c2b47256c95d71904f9ec957c62b1674a) · Deploy: [`d472…ede0`](https://stellar.expert/explorer/testnet/tx/d472f6f0be19bfd0f4cd61c032716c8f9f772200ed9357559f560fedfcf9ede0)
+- Funded with 100 XLM: [`fd3b…0d29`](https://stellar.expert/explorer/testnet/tx/fd3bde65160bf3a057a0f5322a66502e58d9d0398eadc43f1f1a065d95ce0d29) · Demo merchant approved: [`6464…2e60`](https://stellar.expert/explorer/testnet/tx/6464b2550b1bbf46fcf0957a45a974cf4dfe17d730a19eef03dfe5fe0df42e60)
+- **x402 payment inside the limits** (weather, 1 XLM): [`3185…64fa`](https://stellar.expert/explorer/testnet/tx/31858b18e9868bbfc24237605e4373baec28fb47d430e2535deb0860a5fb64fa)
+- **Over the limit** (GPU hour, 8 XLM): agent asked the owner (request #2) → owner approved: [`5aa1…9f1a`](https://stellar.expert/explorer/testnet/tx/5aa1e8f7b981a94834ddbca824b7d37d33da22265ff50480d7b36558e1a29f1a) → agent retried and paid with the one-time pass: [`ffd6…10be`](https://stellar.expert/explorer/testnet/tx/ffd61827ed37448e56e385f162bd40eda9a954f21144a7f4af792480996810be)
 
-- Leash wallet: `C…`
-- x402 payment inside limits (weather): tx `…`
-- Over-limit request + approval + paid retry (GPU hour): tx `…`, `…`, `…`
-- Refused: unknown merchant (`MerchantNotAllowed`), shown in the agent log
+Both payments were settled by a standard x402 facilitator as plain token transfers from the Leash wallet; the wallet's `__check_auth` applied the rules during settlement.
 
 ## Roadmap
 
-- [ ] Run end-to-end on testnet; record tx hashes above
+- [x] Deploy the wallet to testnet
+- [x] Run the x402 demo end to end; tx hashes recorded above
+- [ ] Run the MCP server from Claude Code and the Telegram approver against the live wallet
 - [ ] Owner as a passkey smart account (Smart Account Kit), fees sponsored via OpenZeppelin Relayer
 - [ ] MPP session support for streaming payments
 - [ ] Dashboard from contract and transfer events

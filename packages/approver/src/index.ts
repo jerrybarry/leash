@@ -11,14 +11,14 @@
  *                         for moving this to a passkey smart account)
  *   TELEGRAM_BOT_TOKEN    from @BotFather
  *   TELEGRAM_CHAT_ID      the owner's chat id (only this chat can approve)
- *   STELLAR_RPC_URL       optional
+ *   LEASH_RPC_URL       optional
  */
 import { Keypair } from "@stellar/stellar-sdk";
 import { fromUnits, LeashClient, LeashError, TESTNET } from "@leash/core";
 
 const leash = new LeashClient({
   contractId: need("LEASH_CONTRACT_ID"),
-  rpcUrl: process.env.STELLAR_RPC_URL,
+  rpcUrl: process.env.LEASH_RPC_URL,
 });
 const owner = Keypair.fromSecret(need("LEASH_OWNER_SECRET"));
 const botToken = need("TELEGRAM_BOT_TOKEN");

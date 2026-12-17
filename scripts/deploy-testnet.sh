@@ -47,7 +47,7 @@ LEASH_OWNER_SECRET=$(stellar keys show leash-owner)
 DEMO_MERCHANT=$MERCHANT
 FACILITATOR_SECRET=$(stellar keys show leash-facilitator)
 DEMO_API_URL=http://localhost:4021
-STELLAR_RPC_URL=https://soroban-testnet.stellar.org
+LEASH_RPC_URL=https://soroban-testnet.stellar.org
 # Fill these in for the Telegram approver:
 TELEGRAM_BOT_TOKEN=
 TELEGRAM_CHAT_ID=
