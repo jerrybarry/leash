@@ -1,26 +1,43 @@
 #![no_std]
-//! # Leash policy contract
+//! # Leash
 //!
-//! A vault that an AI agent can spend from, but only inside rules the owner sets:
+//! A wallet for AI agents with spending rules enforced on-chain.
 //!
-//! * **Approved merchants only.** Payments to any other address are refused.
-//! * **Per-payment cap.** A single payment above the cap is not refused; it is held
-//!   as a pending request until the owner approves or rejects it.
-//! * **Budget per window** (a day by default). Payments that would go over the
-//!   budget are held for approval the same way.
-//! * **Freeze switch.** The owner can stop all agent spending instantly.
+//! Leash is a Soroban **custom account**. It holds the funds at its own address,
+//! and the agent's ed25519 key is its only spending signer. Every authorisation
+//! the agent signs passes through [`__check_auth`](LeashPolicy::__check_auth),
+//! which applies the owner's rules:
 //!
-//! The owner can be any Stellar address, including a passkey smart account,
-//! so approvals can come from a phone without a seed phrase.
+//! * **Approved merchants only.** Transfers to any other address are refused.
+//! * **Per-payment cap** and **budget per window** (a day by default).
+//! * **Over the limit?** The agent asks the owner. An approved request either
+//!   pays immediately (`pay`) or grants a one-time pass for that exact merchant
+//!   and amount, so an x402 payment can be retried and settle (`request_approval`).
+//! * **Freeze switch** that stops all spending.
+//! * The agent can authorise **only** token transfers of the configured token and
+//!   the wallet's own `pay` / `request_approval`. Token approvals, contract
+//!   deployments and calls to any other contract are refused.
+//!
+//! Because x402 on Stellar settles a plain SEP-41 `transfer(from, to, amount)`
+//! authorised by the payer, any standard x402 facilitator can settle a payment
+//! from a Leash wallet, and the rules still apply.
+//!
+//! Note: `__check_auth` emits no events, because x402 facilitators reject a
+//! payment whose simulation emits anything other than the token's `transfer`.
 
 use soroban_sdk::{
-    contract, contracterror, contractevent, contractimpl, contracttype, panic_with_error, token,
-    Address, Env, String,
+    auth::{Context, ContractContext, CustomAccountInterface},
+    contract, contracterror, contractevent, contractimpl, contracttype,
+    crypto::Hash,
+    panic_with_error, symbol_short, token, Address, BytesN, Env, MuxedAddress, String, Symbol,
+    TryFromVal, Vec,
 };
 
 const DAY_IN_LEDGERS: u32 = 17_280;
 const TTL_THRESHOLD: u32 = 7 * DAY_IN_LEDGERS;
 const TTL_EXTEND_TO: u32 = 30 * DAY_IN_LEDGERS;
+/// How long an approved one-time pass stays usable.
+pub const PASS_TTL_SECS: u64 = 3_600;
 
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
@@ -33,21 +50,43 @@ pub enum Error {
     RequestNotFound = 5,
     RequestNotPending = 6,
     InsufficientBalance = 7,
+    /// Inside the rules except for size: ask the owner.
+    OverLimit = 8,
+    /// The agent tried to authorise something other than a payment.
+    UnsupportedAuthContext = 9,
+    /// Signed by a key that isn't the agent's.
+    NotAgent = 10,
 }
 
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Config {
     pub owner: Address,
-    pub agent: Address,
+    /// The agent's ed25519 public key.
+    pub agent: BytesN<32>,
     pub token: Address,
-    /// Largest single payment the agent may make without approval.
     pub per_payment_cap: i128,
-    /// Total the agent may spend per window without approval.
     pub budget: i128,
-    /// Length of the budget window in seconds (86_400 = one day).
     pub window_secs: u64,
     pub frozen: bool,
+}
+
+/// Signature the agent attaches to its authorisations.
+/// Field names match the map the Stellar SDKs build for ed25519 signers.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AgentSignature {
+    pub public_key: BytesN<32>,
+    pub signature: BytesN<64>,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RequestKind {
+    /// Approving sends the payment from the wallet straight away.
+    Payment,
+    /// Approving grants a one-time pass for this merchant and amount (x402 retry).
+    Pass,
 }
 
 #[contracttype]
@@ -62,6 +101,7 @@ pub enum RequestStatus {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PaymentRequest {
     pub id: u64,
+    pub kind: RequestKind,
     pub merchant: Address,
     pub amount: i128,
     pub memo: String,
@@ -72,10 +112,19 @@ pub struct PaymentRequest {
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PayOutcome {
-    /// Paid immediately; inside every rule.
     Paid,
-    /// Held for the owner's approval; carries the request id.
     NeedsApproval(u64),
+}
+
+/// Result of a dry-run check, for clients deciding what to do before paying.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SpendCheck {
+    Allowed,
+    /// Allowed because the owner approved this exact payment.
+    AllowedByPass,
+    NeedsApproval,
+    Refused(u32),
 }
 
 #[contracttype]
@@ -96,9 +145,11 @@ enum DataKey {
     NextRequestId,
     Merchant(Address),
     Request(u64),
+    /// One-time pass: (merchant, amount) -> expiry timestamp.
+    Pass(Address, i128),
 }
 
-// ---------- Events (indexed by the dashboard and the Telegram approver) ----------
+// ---------------- Events (never emitted from __check_auth) ----------------
 
 #[contractevent(topics = ["leash", "paid"])]
 pub struct Paid {
@@ -112,6 +163,7 @@ pub struct Paid {
 pub struct ApprovalNeeded {
     #[topic]
     pub request_id: u64,
+    pub kind: RequestKind,
     pub merchant: Address,
     pub amount: i128,
     pub memo: String,
@@ -151,38 +203,67 @@ impl LeashPolicy {
     pub fn __constructor(
         env: Env,
         owner: Address,
-        agent: Address,
+        agent: BytesN<32>,
         token: Address,
         per_payment_cap: i128,
         budget: i128,
         window_secs: u64,
     ) {
         check_limits(&env, per_payment_cap, budget, window_secs);
-        let cfg = Config {
-            owner,
-            agent,
-            token,
-            per_payment_cap,
-            budget,
-            window_secs,
-            frozen: false,
-        };
         let s = env.storage().instance();
-        s.set(&DataKey::Config, &cfg);
+        s.set(
+            &DataKey::Config,
+            &Config {
+                owner,
+                agent,
+                token,
+                per_payment_cap,
+                budget,
+                window_secs,
+                frozen: false,
+            },
+        );
         s.set(&DataKey::WindowStart, &env.ledger().timestamp());
         s.set(&DataKey::Spent, &0i128);
         s.set(&DataKey::NextRequestId, &1u64);
     }
 
-    // ---------------- Agent ----------------
+    // ---------------- Agent (authorised through __check_auth) ----------------
 
-    /// Called by the agent. Pays at once if every rule is met, otherwise holds
-    /// the payment for the owner's approval. Unapproved merchants are refused.
+    /// Pay a merchant directly from the wallet. Over the limit, the payment is
+    /// held and the owner is asked; approving sends it.
     pub fn pay(env: Env, merchant: Address, amount: i128, memo: String) -> PayOutcome {
-        let cfg = config(&env);
-        cfg.agent.require_auth();
+        env.current_contract_address().require_auth();
         bump(&env);
+        let cfg = config(&env);
+        match spend(&env, &cfg, &merchant, amount) {
+            Ok(()) => {
+                transfer_out(&env, &cfg, &merchant, amount);
+                Paid {
+                    merchant,
+                    amount,
+                    memo,
+                }
+                .publish(&env);
+                PayOutcome::Paid
+            }
+            Err(Error::OverLimit) => PayOutcome::NeedsApproval(open_request(
+                &env,
+                RequestKind::Payment,
+                merchant,
+                amount,
+                memo,
+            )),
+            Err(e) => panic_with_error!(&env, e),
+        }
+    }
 
+    /// Ask the owner to allow one over-limit payment (used before retrying an
+    /// x402 request). Approved merchants only.
+    pub fn request_approval(env: Env, merchant: Address, amount: i128, memo: String) -> u64 {
+        env.current_contract_address().require_auth();
+        bump(&env);
+        let cfg = config(&env);
         if cfg.frozen {
             panic_with_error!(&env, Error::Frozen);
         }
@@ -192,71 +273,31 @@ impl LeashPolicy {
         if !is_allowed(&env, &merchant) {
             panic_with_error!(&env, Error::MerchantNotAllowed);
         }
-
-        let spent = roll_window(&env, &cfg);
-        let within_cap = amount <= cfg.per_payment_cap;
-        let within_budget = spent
-            .checked_add(amount)
-            .map(|t| t <= cfg.budget)
-            .unwrap_or(false);
-
-        if within_cap && within_budget {
-            transfer_out(&env, &cfg, &merchant, amount);
-            env.storage()
-                .instance()
-                .set(&DataKey::Spent, &(spent + amount));
-            Paid {
-                merchant,
-                amount,
-                memo,
-            }
-            .publish(&env);
-            return PayOutcome::Paid;
-        }
-
-        let id: u64 = env
-            .storage()
-            .instance()
-            .get(&DataKey::NextRequestId)
-            .unwrap_or(1);
-        env.storage()
-            .instance()
-            .set(&DataKey::NextRequestId, &(id + 1));
-        let req = PaymentRequest {
-            id,
-            merchant: merchant.clone(),
-            amount,
-            memo: memo.clone(),
-            created_at: env.ledger().timestamp(),
-            status: RequestStatus::Pending,
-        };
-        save_request(&env, &req);
-        ApprovalNeeded {
-            request_id: id,
-            merchant,
-            amount,
-            memo,
-        }
-        .publish(&env);
-        PayOutcome::NeedsApproval(id)
+        open_request(&env, RequestKind::Pass, merchant, amount, memo)
     }
 
     // ---------------- Owner ----------------
 
-    /// Owner approves a held payment. It is sent immediately and counted
-    /// toward the current window's spending.
     pub fn approve(env: Env, request_id: u64) {
         let cfg = config(&env);
         cfg.owner.require_auth();
         bump(&env);
         let mut req = pending_request(&env, request_id);
-
-        transfer_out(&env, &cfg, &req.merchant, req.amount);
-        let spent = roll_window(&env, &cfg);
-        env.storage()
-            .instance()
-            .set(&DataKey::Spent, &spent.saturating_add(req.amount));
-
+        match req.kind {
+            RequestKind::Payment => {
+                transfer_out(&env, &cfg, &req.merchant, req.amount);
+                let spent = roll_window(&env, &cfg);
+                set_spent(&env, spent.saturating_add(req.amount));
+            }
+            RequestKind::Pass => {
+                let key = DataKey::Pass(req.merchant.clone(), req.amount);
+                let expires = env.ledger().timestamp() + PASS_TTL_SECS;
+                env.storage().persistent().set(&key, &expires);
+                env.storage()
+                    .persistent()
+                    .extend_ttl(&key, DAY_IN_LEDGERS, DAY_IN_LEDGERS);
+            }
+        }
         req.status = RequestStatus::Approved;
         save_request(&env, &req);
         Approved {
@@ -278,8 +319,7 @@ impl LeashPolicy {
     }
 
     pub fn set_merchant(env: Env, merchant: Address, allowed: bool) {
-        let cfg = config(&env);
-        cfg.owner.require_auth();
+        config(&env).owner.require_auth();
         bump(&env);
         let key = DataKey::Merchant(merchant.clone());
         if allowed {
@@ -300,28 +340,24 @@ impl LeashPolicy {
         cfg.per_payment_cap = per_payment_cap;
         cfg.budget = budget;
         cfg.window_secs = window_secs;
-        env.storage().instance().set(&DataKey::Config, &cfg);
-        bump(&env);
+        save_config(&env, &cfg);
     }
 
-    pub fn set_agent(env: Env, agent: Address) {
+    pub fn set_agent(env: Env, agent: BytesN<32>) {
         let mut cfg = config(&env);
         cfg.owner.require_auth();
         cfg.agent = agent;
-        env.storage().instance().set(&DataKey::Config, &cfg);
-        bump(&env);
+        save_config(&env, &cfg);
     }
 
     pub fn set_frozen(env: Env, frozen: bool) {
         let mut cfg = config(&env);
         cfg.owner.require_auth();
         cfg.frozen = frozen;
-        env.storage().instance().set(&DataKey::Config, &cfg);
-        bump(&env);
+        save_config(&env, &cfg);
         FrozenSet { frozen }.publish(&env);
     }
 
-    /// Owner takes funds back out of the vault.
     pub fn withdraw(env: Env, to: Address, amount: i128) {
         let cfg = config(&env);
         cfg.owner.require_auth();
@@ -342,10 +378,32 @@ impl LeashPolicy {
         is_allowed(&env, &merchant)
     }
 
+    /// Would a payment of `amount` to `merchant` go through right now?
+    pub fn check(env: Env, merchant: Address, amount: i128) -> SpendCheck {
+        let cfg = config(&env);
+        if cfg.frozen {
+            return SpendCheck::Refused(Error::Frozen as u32);
+        }
+        if amount <= 0 {
+            return SpendCheck::Refused(Error::InvalidAmount as u32);
+        }
+        if pass_valid(&env, &merchant, amount) {
+            return SpendCheck::AllowedByPass;
+        }
+        if !is_allowed(&env, &merchant) {
+            return SpendCheck::Refused(Error::MerchantNotAllowed as u32);
+        }
+        let (_, spent) = current_window(&env, &cfg, env.ledger().timestamp());
+        if within_limits(&cfg, spent, amount) {
+            SpendCheck::Allowed
+        } else {
+            SpendCheck::NeedsApproval
+        }
+    }
+
     pub fn budget_status(env: Env) -> BudgetStatus {
         let cfg = config(&env);
-        let now = env.ledger().timestamp();
-        let (start, spent) = current_window(&env, &cfg, now);
+        let (start, spent) = current_window(&env, &cfg, env.ledger().timestamp());
         BudgetStatus {
             spent,
             remaining: (cfg.budget - spent).max(0),
@@ -367,10 +425,131 @@ impl LeashPolicy {
     }
 }
 
-// ---------------- Internal helpers ----------------
+#[contractimpl]
+impl CustomAccountInterface for LeashPolicy {
+    type Signature = AgentSignature;
+    type Error = Error;
+
+    #[allow(non_snake_case)]
+    fn __check_auth(
+        env: Env,
+        signature_payload: Hash<32>,
+        signature: AgentSignature,
+        auth_contexts: Vec<Context>,
+    ) -> Result<(), Error> {
+        let cfg = config(&env);
+        if signature.public_key != cfg.agent {
+            return Err(Error::NotAgent);
+        }
+        env.crypto().ed25519_verify(
+            &signature.public_key,
+            &signature_payload.into(),
+            &signature.signature,
+        );
+        if cfg.frozen {
+            return Err(Error::Frozen);
+        }
+
+        let me = env.current_contract_address();
+        for ctx in auth_contexts.iter() {
+            let Context::Contract(c) = ctx else {
+                return Err(Error::UnsupportedAuthContext);
+            };
+            if c.contract == me {
+                // The wallet's own agent entry points apply the rules themselves.
+                if c.fn_name == symbol_short!("pay")
+                    || c.fn_name == Symbol::new(&env, "request_approval")
+                {
+                    continue;
+                }
+                return Err(Error::UnsupportedAuthContext);
+            }
+            if c.contract == cfg.token && c.fn_name == symbol_short!("transfer") {
+                let (to, amount) = parse_transfer(&env, &c, &me)?;
+                spend(&env, &cfg, &to, amount)?;
+                continue;
+            }
+            return Err(Error::UnsupportedAuthContext);
+        }
+        bump(&env);
+        Ok(())
+    }
+}
+
+// ---------------- Rules ----------------
+
+/// Applies every rule to one outgoing payment and records it if allowed.
+/// Emits nothing (it runs inside `__check_auth`).
+fn spend(env: &Env, cfg: &Config, merchant: &Address, amount: i128) -> Result<(), Error> {
+    if cfg.frozen {
+        return Err(Error::Frozen);
+    }
+    if amount <= 0 {
+        return Err(Error::InvalidAmount);
+    }
+    let spent = roll_window(env, cfg);
+
+    // An owner-approved pass for this exact payment overrides the size limits.
+    if pass_valid(env, merchant, amount) {
+        env.storage()
+            .persistent()
+            .remove(&DataKey::Pass(merchant.clone(), amount));
+        set_spent(env, spent.saturating_add(amount));
+        return Ok(());
+    }
+    if !is_allowed(env, merchant) {
+        return Err(Error::MerchantNotAllowed);
+    }
+    if !within_limits(cfg, spent, amount) {
+        return Err(Error::OverLimit);
+    }
+    set_spent(env, spent + amount);
+    Ok(())
+}
+
+fn within_limits(cfg: &Config, spent: i128, amount: i128) -> bool {
+    amount <= cfg.per_payment_cap
+        && spent
+            .checked_add(amount)
+            .map(|t| t <= cfg.budget)
+            .unwrap_or(false)
+}
+
+fn parse_transfer(env: &Env, c: &ContractContext, me: &Address) -> Result<(Address, i128), Error> {
+    if c.args.len() != 3 {
+        return Err(Error::UnsupportedAuthContext);
+    }
+    let from = Address::try_from_val(env, &c.args.get_unchecked(0))
+        .map_err(|_| Error::UnsupportedAuthContext)?;
+    if &from != me {
+        return Err(Error::UnsupportedAuthContext);
+    }
+    // SEP-41 `to` may be a muxed address; the rules apply to the underlying account.
+    let to = MuxedAddress::try_from_val(env, &c.args.get_unchecked(1))
+        .map_err(|_| Error::UnsupportedAuthContext)?
+        .address();
+    let amount = i128::try_from_val(env, &c.args.get_unchecked(2))
+        .map_err(|_| Error::UnsupportedAuthContext)?;
+    Ok((to, amount))
+}
+
+fn pass_valid(env: &Env, merchant: &Address, amount: i128) -> bool {
+    env.storage()
+        .persistent()
+        .get::<_, u64>(&DataKey::Pass(merchant.clone(), amount))
+        .map(|exp| env.ledger().timestamp() <= exp)
+        .unwrap_or(false)
+}
+
+// ---------------- Storage helpers ----------------
 
 fn config(env: &Env) -> Config {
     env.storage().instance().get(&DataKey::Config).unwrap()
+}
+
+fn save_config(env: &Env, cfg: &Config) {
+    env.storage().instance().set(&DataKey::Config, cfg);
+    bump(env);
 }
 
 fn bump(env: &Env) {
@@ -392,29 +571,29 @@ fn is_allowed(env: &Env, merchant: &Address) -> bool {
         .unwrap_or(false)
 }
 
-/// Returns (window start, spent in window) for `now` without writing.
+/// (window start, spent in window) for `now`, without writing.
 fn current_window(env: &Env, cfg: &Config, now: u64) -> (u64, i128) {
     let s = env.storage().instance();
     let start: u64 = s.get(&DataKey::WindowStart).unwrap_or(now);
     let spent: i128 = s.get(&DataKey::Spent).unwrap_or(0);
     if now >= start.saturating_add(cfg.window_secs) {
-        // Align to whole windows so resets happen at predictable times.
         let elapsed = now - start;
-        let new_start = start + (elapsed / cfg.window_secs) * cfg.window_secs;
-        (new_start, 0)
+        (start + (elapsed / cfg.window_secs) * cfg.window_secs, 0)
     } else {
         (start, spent)
     }
 }
 
-/// Moves to a new window if the old one has ended; returns spent in the current window.
 fn roll_window(env: &Env, cfg: &Config) -> i128 {
-    let now = env.ledger().timestamp();
-    let (start, spent) = current_window(env, cfg, now);
+    let (start, spent) = current_window(env, cfg, env.ledger().timestamp());
     let s = env.storage().instance();
     s.set(&DataKey::WindowStart, &start);
     s.set(&DataKey::Spent, &spent);
     spent
+}
+
+fn set_spent(env: &Env, spent: i128) {
+    env.storage().instance().set(&DataKey::Spent, &spent);
 }
 
 fn transfer_out(env: &Env, cfg: &Config, to: &Address, amount: i128) {
@@ -424,6 +603,39 @@ fn transfer_out(env: &Env, cfg: &Config, to: &Address, amount: i128) {
         panic_with_error!(env, Error::InsufficientBalance);
     }
     client.transfer(&me, to, &amount);
+}
+
+fn open_request(
+    env: &Env,
+    kind: RequestKind,
+    merchant: Address,
+    amount: i128,
+    memo: String,
+) -> u64 {
+    let s = env.storage().instance();
+    let id: u64 = s.get(&DataKey::NextRequestId).unwrap_or(1);
+    s.set(&DataKey::NextRequestId, &(id + 1));
+    save_request(
+        env,
+        &PaymentRequest {
+            id,
+            kind: kind.clone(),
+            merchant: merchant.clone(),
+            amount,
+            memo: memo.clone(),
+            created_at: env.ledger().timestamp(),
+            status: RequestStatus::Pending,
+        },
+    );
+    ApprovalNeeded {
+        request_id: id,
+        kind,
+        merchant,
+        amount,
+        memo,
+    }
+    .publish(env);
+    id
 }
 
 fn pending_request(env: &Env, id: u64) -> PaymentRequest {

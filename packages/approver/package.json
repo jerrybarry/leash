@@ -3,6 +3,12 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "scripts": { "build": "tsc -b", "start": "tsx src/index.ts" },
-  "dependencies": { "@leash/core": "0.1.0" }
+  "scripts": {
+    "build": "tsc -b",
+    "start": "tsx src/index.ts"
+  },
+  "dependencies": {
+    "@leash/core": "0.1.0",
+    "@stellar/stellar-sdk": "^17.5.0"
+  }
 }

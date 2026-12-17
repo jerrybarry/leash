@@ -5,15 +5,23 @@
   "description": "Spending limits for AI agents on Stellar",
   "license": "MIT",
   "type": "module",
-  "workspaces": ["packages/*"],
-  "engines": { "node": ">=22.12" },
+  "workspaces": [
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=22.12"
+  },
   "scripts": {
-    "typecheck": "tsc -b packages/core packages/mcp-server packages/approver",
+    "typecheck": "tsc -b packages/core packages/mcp-server packages/approver packages/demo-api",
     "test:contract": "cargo test",
     "build:contract": "stellar contract build",
     "deploy:testnet": "bash scripts/deploy-testnet.sh",
     "mcp": "npm run start -w @leash/mcp-server",
-    "approver": "npm run start -w @leash/approver"
+    "approver": "npm run start -w @leash/approver",
+    "demo:api": "npm run start -w @leash/demo-api",
+    "demo:agent": "npm run agent -w @leash/demo-api",
+    "test": "cargo test && npm test -w @leash/core",
+    "test:ts": "npm test -w @leash/core"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

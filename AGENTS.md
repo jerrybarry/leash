@@ -4,35 +4,36 @@ Instructions for AI agents (and humans) building, testing or running Leash.
 
 ## Layout
 
-- `contracts/leash-policy/` — Soroban contract (Rust). Logic in `src/lib.rs`, tests in `src/test.rs`.
-- `packages/core/` — TypeScript client for the contract (`LeashClient`).
+- `contracts/leash-policy/` — the wallet: a Soroban custom account. Rules live in `__check_auth` (`src/lib.rs`); tests in `src/test.rs`.
+- `packages/core/` — TypeScript client (`LeashClient`), agent signing for the wallet (`signAsWallet`), and the x402 flow (`LeashX402`). Tests in `test/`.
 - `packages/mcp-server/` — MCP server exposing the wallet to agents over stdio.
-- `packages/approver/` — Telegram bot for approving held payments.
+- `packages/approver/` — Telegram bot for approving over-limit requests.
+- `packages/demo-api/` — a paid x402 API with an in-process facilitator (`server.ts`) and a scripted agent (`agent.ts`).
 - `scripts/deploy-testnet.sh` — one-shot testnet deploy; writes `.env`.
 
 ## Verify the project (no network, no keys)
 
 ```bash
-cargo test                 # 16 contract tests
 npm install
-npm run typecheck          # all TypeScript packages
+npm test            # 28 contract tests + 4 client tests
+npm run typecheck   # all TypeScript packages
 ```
 
-Both must pass. CI (`.github/workflows/ci.yml`) runs the same plus `cargo clippy -D warnings` and a wasm build.
+Both must pass. CI also runs `cargo clippy -D warnings` and a wasm build.
 
-## Run the demo on testnet
+## Run the full demo on testnet
 
 ```bash
-npm run deploy:testnet     # needs Stellar CLI 30.x; creates funded testnet keys
+npm run deploy:testnet          # needs Stellar CLI 30.x
 set -a; source .env; set +a
-npm run mcp                # MCP server on stdio
-npm run approver           # needs TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env
+npm run demo:api                # terminal 1
+npm run approver                # terminal 2 (needs TELEGRAM_* in .env)
+npm run demo:agent              # terminal 3
 ```
-
-The one command that shows the contract works without any setup is `cargo test`.
 
 ## Rules for changes
 
 - Keep error codes in `contracts/leash-policy/src/lib.rs` (`Error`) and `packages/core/src/index.ts` (`LEASH_ERRORS`) in sync.
-- Every new contract rule needs a test that shows it allowing and refusing.
+- Never publish events from `__check_auth` (x402 facilitators reject payments whose simulation emits non-transfer events).
+- Every new rule needs a test that shows it both allowing and refusing.
 - Testnet keys only. Never commit `.env`.

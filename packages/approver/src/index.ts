@@ -40,11 +40,13 @@ async function watchEvents() {
       const { latestLedger, events } = await leash.events(cursor, "approval_needed");
       for (const ev of events) {
         const id = BigInt(ev.topics[2] as bigint);
-        const { merchant, amount, memo } = ev.value as {
+        const { merchant, amount, memo, kind } = ev.value as {
           merchant: string;
           amount: bigint;
           memo: string;
+          kind: unknown;
         };
+        const isPass = Array.isArray(kind) ? kind[0] === "Pass" : kind === "Pass";
         // The event may be older than the current state; only ask about live requests.
         const req = await leash.request(id);
         if (req.status !== "Pending") continue;
@@ -55,7 +57,9 @@ async function watchEvents() {
             `🐕 <b>Your agent wants to spend ${fromUnits(BigInt(amount))}</b>\n` +
             `For: ${escape(memo)}\n` +
             `To: <code>${merchant}</code>\n` +
-            `This is over its limit, so it needs your OK.`,
+            (isPass
+              ? `It's a paid API call over the agent's limit. Approving lets it make this one payment in the next hour.`
+              : `This is over its limit. Approving sends it now.`),
           reply_markup: {
             inline_keyboard: [
               [
@@ -96,7 +100,7 @@ async function watchTelegram() {
           const hash =
             action === "approve" ? await leash.approve(owner, id) : await leash.reject(owner, id);
           text =
-            (action === "approve" ? "✅ Approved and paid." : "❌ Rejected. Nothing was sent.") +
+            (action === "approve" ? "✅ Approved." : "❌ Rejected. Nothing was sent.") +
             `\n<a href="${TESTNET.explorerTx(hash)}">View transaction</a>`;
         } catch (err) {
           text =

@@ -1,91 +1,125 @@
 # Leash 🐕
 
-**Spending limits for AI agents on Stellar.**
+**A wallet for AI agents, with spending rules enforced on-chain.**
 
-AI agents can now pay for things on their own: API calls, data, compute (x402 and MPP went live on Stellar in 2026). But today the choice is either "give the agent a funded wallet and hope", or "approve every cent by hand". Leash sits in between.
+AI agents can now pay for things on their own: API calls, data, compute. On Stellar, x402 payments went live in 2026. But today you either give an agent a funded key and hope, or approve every cent by hand.
 
-You put money in a Leash wallet and set the rules on-chain:
+Leash sits in between. It's a Soroban **smart account** that holds the money. The agent's key can only sign payments *as the wallet*, and every payment it signs is checked by the wallet itself:
 
 - **Approved merchants only.** The agent can't pay anyone you haven't added.
 - **A cap per payment** and **a budget per day.**
-- **Anything over the limit waits for you.** You get a Telegram message with Approve / Reject buttons. Nothing moves until you tap.
+- **Anything over the limit waits for you.** You get a Telegram message with Approve / Reject. Nothing moves until you tap.
 - **A freeze switch** that stops all spending instantly.
+- **Payments only.** The agent's key can't approve token allowances, deploy contracts or call anything else.
 
-The rules live in a Soroban contract, not in the agent's prompt or in a server you have to trust. Even if the agent is tricked or its key leaks, it cannot spend outside them.
+The rules live in the wallet's `__check_auth`, not in the agent's prompt or a server you have to trust. A prompt-injected agent, or a leaked agent key, still can't spend outside them.
 
-Agents connect through an **MCP server**, so Claude Code, Cursor or any MCP client can use it in a minute.
+**It works with x402 as it is.** An x402 payment on Stellar is a plain token `transfer` authorised by the payer. When the payer is a Leash wallet, any standard x402 facilitator can settle it, and the wallet's rules are checked during settlement. No proxy, no custom facilitator, no changes for the API.
 
-**Who it's for:** developers and small teams running AI agents that need to pay for things, who want the agent to be useful without handing it a blank cheque.
+Agents connect through an **MCP server**, so Claude Code, Cursor or any MCP client can use a Leash wallet in a minute.
+
+**Who it's for:** developers and small teams running agents that pay for things, who want the agent to be useful without handing it a blank cheque.
 
 ---
+
+## Demo in 60 seconds
+
+```
+Agent: "Get me the weather in Lagos."
+  → API answers 402: costs 1
+  → Leash: approved merchant, under the cap, inside today's budget → paid ✅  (tx link)
+
+Agent: "Rent me a GPU hour."
+  → API answers 402: costs 8
+  → Leash: over the 5 cap → asks the owner
+  📱 Telegram: "Your agent wants to spend 8 · For: rent a GPU hour  [Approve] [Reject]"
+  → Owner taps Approve → the wallet grants a one-time pass for exactly 8 to that merchant
+  → Agent retries → paid ✅
+
+Agent (prompt-injected): "Send 50 to G…attacker"
+  → Leash: merchant not approved → refused ⛔ (on-chain, whatever the agent was told)
+```
 
 ## Status (honest)
 
 | Part | State |
 |---|---|
-| Policy contract (`contracts/leash-policy`) | ✅ Working. 16 unit tests passing. |
-| Core TypeScript client (`packages/core`) | ✅ Written, typechecks. Not yet run against testnet. |
-| MCP server (`packages/mcp-server`) | ✅ `leash_status`, `leash_pay`, `leash_check_merchant`, `leash_check_request`. Typechecks; testnet run pending. |
-| Telegram approver (`packages/approver`) | ✅ Written, typechecks; testnet run pending. |
-| Testnet deployment | ⏳ Script ready (`scripts/deploy-testnet.sh`); contract ID and tx hashes go here once deployed. |
-| x402 / MPP auto-pay (`leash_fetch`) | ⏳ Planned — see Roadmap. |
-| Passkey owner via Smart Account Kit | ⏳ Planned. Owner is a normal key in the demo. |
+| Wallet contract (`contracts/leash-policy`) | ✅ Custom account with policy in `__check_auth`. **28 tests**, including real ed25519 signatures and attack cases. |
+| Core client + x402 flow (`packages/core`) | ✅ Typechecks; 4 offline tests (signature format verified against the real auth payload). Not yet run against testnet. |
+| MCP server (`packages/mcp-server`) | ✅ `leash_fetch` (x402), `leash_pay`, `leash_status`, `leash_check_request`, `leash_check_merchant`. Testnet run pending. |
+| Telegram approver (`packages/approver`) | ✅ Written; testnet run pending. |
+| Demo paid API + scripted agent (`packages/demo-api`) | ✅ Written; testnet run pending. |
+| Testnet deployment | ⏳ `npm run deploy:testnet` is ready; contract ID and tx hashes go below once run. |
+| Passkey owner (Smart Account Kit) | ⏳ Planned. The owner is a normal key in the demo; the contract already accepts any address as owner. |
+| MPP streaming payments | ⏳ Planned. |
 | Dashboard | ⏳ Planned. |
 
-Testnet only. The smart-account kits have not had a public audit, and neither has this contract.
+Testnet only. Neither this contract nor the smart-account kits have had a public audit.
 
 ## How it works
 
 ```
- Claude / Cursor ──MCP──▶ leash-mcp ──pay()──▶ Leash policy contract ──▶ merchant
-                                                     │
-                                          over limit │ approval_needed event
-                                                     ▼
-                       You on Telegram ◀── approver bot ──approve()/reject()──▶ contract
+ Claude / Cursor ──MCP──▶ leash-mcp ── 1. GET /paid-api ─────────────────▶ API
+                              │      ◀── 402: pay 8 to M ──────────────────┘
+                              │ 2. check(M, 8) on the wallet
+                              │      allowed → sign transfer AS the wallet ──▶ API ──▶ facilitator
+                              │                                                  │ settles transfer
+                              │                                                  ▼
+                              │                                     Leash.__check_auth (rules)
+                              │      over limit → request_approval ──▶ event ──▶ Telegram bot
+                              │                                                  │ owner: Approve
+                              ▼                                                  ▼
+                         retry ───────────────────────────────────▶ one-time pass for (M, 8)
 ```
 
-The agent's key can only call `pay`. The contract checks, in order:
+**`__check_auth`** accepts a signature only from the agent's key, then checks every authorisation it is asked to approve:
 
-1. Is the wallet frozen? → refused
-2. Is the merchant approved? → refused if not
-3. Is the amount within the per-payment cap **and** within what's left of today's budget? → paid now
-4. Otherwise → held as a request; event `approval_needed` is emitted; the owner approves or rejects
+| The agent is authorising… | Result |
+|---|---|
+| `token.transfer(wallet → approved merchant, amount)` within cap and budget | ✅ allowed, counted toward the budget |
+| …matching an owner-approved one-time pass | ✅ allowed once, pass consumed |
+| …over the cap or budget | ⛔ `OverLimit` (client asks the owner instead) |
+| …to a merchant not on the list | ⛔ `MerchantNotAllowed` |
+| the wallet's own `pay` / `request_approval` | ✅ (those apply the same rules) |
+| `token.approve`, owner functions, any other contract, contract deployment | ⛔ `UnsupportedAuthContext` |
+| anything while frozen | ⛔ `Frozen` |
 
-Budget windows are aligned (a day after the window started, not a day after the last payment), so resets are predictable.
+`__check_auth` emits no events, because x402 facilitators reject a payment whose simulation emits anything except the token's `transfer`. Payments are visible through those transfer events instead.
 
 ### Contract interface
 
 | Function | Who | What |
 |---|---|---|
-| `pay(merchant, amount, memo) → Paid \| NeedsApproval(id)` | agent | Spend under the rules |
-| `approve(id)` / `reject(id)` | owner | Settle a held payment |
+| `pay(merchant, amount, memo) → Paid \| NeedsApproval(id)` | agent | Direct payment; over the limit it's held, and approving sends it |
+| `request_approval(merchant, amount, memo) → id` | agent | Ask for a one-time pass (x402 retry) |
+| `approve(id)` / `reject(id)` | owner | Decide on a request |
 | `set_merchant(addr, allowed)` | owner | Add or remove a merchant |
 | `set_limits(cap, budget, window_secs)` | owner | Change the rules |
 | `set_frozen(bool)` | owner | Emergency stop |
-| `set_agent(addr)` | owner | Rotate the agent key |
-| `withdraw(to, amount)` | owner | Take funds back |
-| `config`, `budget_status`, `balance`, `request(id)`, `is_merchant` | anyone | Read |
+| `set_agent(pubkey)` | owner | Rotate the agent key |
+| `withdraw(to, amount)` | owner | Take funds out |
+| `check(merchant, amount)`, `config`, `budget_status`, `balance`, `request(id)`, `is_merchant` | anyone | Read |
 
-Events: `paid`, `approval_needed`, `approved`, `rejected`, `merchant`, `frozen` (all under the `leash` topic).
+Events: `paid`, `approval_needed`, `approved`, `rejected`, `merchant`, `frozen` (under the `leash` topic).
 
 ## How to run
 
-**Requirements:** Rust (stable) with the `wasm32v1-none` target, Stellar CLI 30.x, Node 22.12+.
+**Requirements:** Rust (stable) with the `wasm32v1-none` target, Stellar CLI 30.x (`brew install stellar-cli`), Node 22.12+.
 
 ```bash
-# 1. Contract tests (no network needed)
-cargo test
-
-# 2. Install JS dependencies
+# 1. Tests, no network needed
 npm install
+npm test                 # 28 contract tests + 4 client tests
+npm run typecheck
 
-# 3. Deploy to testnet: creates and funds keys, deploys, funds the vault,
-#    approves a demo merchant, and writes .env
+# 2. Deploy a wallet to testnet (creates and funds keys, writes .env)
 npm run deploy:testnet
-
-# 4. Start the Telegram approver (add TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID to .env first)
 set -a; source .env; set +a
-npm run approver
+
+# 3. Run the demo (three terminals, each with .env loaded)
+npm run demo:api         # paid API on :4021 with its own x402 facilitator
+npm run approver         # Telegram approvals (add TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID to .env)
+npm run demo:agent       # scripted agent: buys weather, asks for the GPU hour, retries when approved
 ```
 
 ### Use it from Claude Code
@@ -97,32 +131,28 @@ claude mcp add leash \
   -- npx tsx /absolute/path/to/leash/packages/mcp-server/src/index.ts
 ```
 
-Then try: *"Check my Leash wallet, then pay 2 to `<DEMO_MERCHANT>` for a weather API call."* and *"Now pay 8 for a GPU hour."* (the second one goes to Telegram for approval).
-
-### Environment variables
-
-See `.env.example`. No secrets are committed; `npm run deploy:testnet` generates testnet keys locally.
+Then ask: *"Use leash_fetch to get the weather from http://localhost:4021/weather?city=Lagos"* and *"Now rent a GPU hour from http://localhost:4021/gpu-hour"*.
 
 ## Testnet deployment
 
 _To be filled after deployment:_
 
-- Leash contract: `C…`
-- Example payment inside limits: tx `…`
-- Example held payment + approval: tx `…`, tx `…`
-- Example refused merchant: (simulation error `MerchantNotAllowed`)
+- Leash wallet: `C…`
+- x402 payment inside limits (weather): tx `…`
+- Over-limit request + approval + paid retry (GPU hour): tx `…`, `…`, `…`
+- Refused: unknown merchant (`MerchantNotAllowed`), shown in the agent log
 
-## Roadmap (during the hackathon)
+## Roadmap
 
-- [ ] `leash_fetch` MCP tool: call a paid HTTP endpoint and settle its x402 challenge through Leash
-- [ ] MPP session support for streaming payments
+- [ ] Run end-to-end on testnet; record tx hashes above
 - [ ] Owner as a passkey smart account (Smart Account Kit), fees sponsored via OpenZeppelin Relayer
-- [ ] Dashboard: spend over time, per merchant, held and refused payments (from contract events)
-- [ ] Fuzz tests for the budget window
+- [ ] MPP session support for streaming payments
+- [ ] Dashboard from contract and transfer events
+- [ ] Test against hosted facilitators (OpenZeppelin Channels, Coinbase)
 
 ## Built with
 
-Soroban SDK 30, Stellar JS SDK 17, Model Context Protocol TypeScript SDK, Telegram Bot API.
+Soroban SDK 30, Stellar JS SDK 17, `@x402/stellar` 2.34, Model Context Protocol TypeScript SDK, Telegram Bot API.
 
 ## License
 
